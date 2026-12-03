@@ -43,15 +43,18 @@ def test_fresh_alert_has_no_time_prefix():
     assert sent == ['subito']
 
 
-def test_wake_command_reports_and_offers_fix():
+def test_wake_command_reports_but_never_changes_windows():
     bot, _ = bot_with([])
-    out = []
+    out, changed = [], []
     bot.send = lambda chat, text, markup=None: out.append((text, markup))
     bot.ctrl.wake_ready = lambda: (['⚠️ Windows da sistemare: avvio rapido di Windows'], False, True)
-    bot.dispatch('/accendi', 5)
-    text, markup = out[-1]
-    assert 'Accensione da spento' in text and 'Sistema tutto' in text
-    assert [b['callback_data'] for b in markup['inline_keyboard'][0]] == ['wol_fix', 'wol_test']
+    bot.ctrl.wol_setup = lambda admin=None: changed.append(1)
+    for cmd in ('/accendi', 'wol_fix'):              # wol_fix: pulsante rimasto nei messaggi della 1.0.93
+        bot.dispatch(cmd, 5)
+        text, markup = out[-1]
+        assert 'Accensione da spento' in text and 'Apri NEXAR' in text
+        assert [b['callback_data'] for b in markup['inline_keyboard'][0]] == ['wol_test']
+    assert not changed                               # le modifiche da lontano passano dalla dashboard, che chiede il PIN
 
 
 def test_wake_ready_lists_what_is_missing(tmp_path, monkeypatch):

@@ -128,12 +128,10 @@ def _idle_seconds():
 
 
 def _post_off():
-    # SendMessageTimeout e non PostMessage: arriva a tutte le finestre anche se una è bloccata, e non si accoda dietro
-    # a un gioco che non risponde. 2 = spento.
-    res = wintypes.DWORD()
-    u = _user32()
-    if not u.SendMessageTimeoutW(wintypes.HWND(0xFFFF), 0x0112, 0xF170, 2, 0x0002, 1500, ctypes.byref(res)):
-        u.PostMessageW(wintypes.HWND(0xFFFF), 0x0112, 0xF170, 2)   # WM_SYSCOMMAND, SC_MONITORPOWER
+    # SendMessageTimeout e non PostMessage: una finestra bloccata non tiene in coda il comando per eseguirlo più tardi,
+    # quando gli schermi sono già stati riaccesi. WM_SYSCOMMAND, SC_MONITORPOWER, 2 = spento; 0x0002 = salta chi è bloccato.
+    res = ctypes.c_size_t()
+    _user32().SendMessageTimeoutW(wintypes.HWND(0xFFFF), 0x0112, 0xF170, 2, 0x0002, 1500, ctypes.byref(res))
 
 
 def _cursor():
@@ -141,26 +139,24 @@ def _cursor():
     return (pt.x, pt.y) if _user32().GetCursorPos(ctypes.byref(pt)) else None
 
 
-def _keys_down():
-    """Un tasto della tastiera o del mouse premuto adesso (Maiusc, lettere, clic...)."""
-    u = _user32()
-    return any(u.GetAsyncKeyState(vk) & 0x8000 for vk in (1, 2, 4, *range(8, 0xFF)) if vk not in (0x5B, 0x5C))
-
-
 class Touch:
-    """Capisce se l'utente ha davvero usato il PC dopo lo spegnimento: il mouse spostato di parecchio o un tasto
-    premuto. Un mouse che vibra, un controller o un monitor che si riattacca non contano."""
-    def __init__(self, cursor=None, keys=None):
-        self.cursor, self.keys = cursor or _cursor, keys or _keys_down
-        self.start, self.hit = self.cursor(), False
+    """Capisce se l'utente ha davvero usato il PC dopo lo spegnimento: il mouse spostato di parecchio, oppure un tasto o
+    un clic (Windows ha visto un input ma il mouse è fermo: vale anche per un tocco brevissimo). Un mouse che vibra non
+    conta. Nel dubbio conta come toccato: meglio uno schermo acceso che uno spento mentre lo usi."""
+    def __init__(self, cursor=None, idle=None):
+        self.cursor, self.idle = cursor or _cursor, idle or _idle_seconds
+        self.start = self.last = self.cursor()
+        self.quiet, self.hit = self.idle(), False
 
     def __call__(self):
         if self.hit: return True
         try:
-            now = self.cursor()
-            moved = bool(self.start and now) and max(abs(now[0] - self.start[0]), abs(now[1] - self.start[1])) >= MOVE_PX
-            self.hit = moved or self.keys()
-        except Exception: self.hit = False
+            now, quiet = self.cursor(), self.idle()
+            fresh, still = quiet < self.quiet, now == self.last      # input nuovo dall'ultimo controllo / mouse fermo
+            far = bool(self.start and now) and max(abs(now[0] - self.start[0]), abs(now[1] - self.start[1])) >= MOVE_PX
+            self.last, self.quiet = now, quiet
+            self.hit = far or (fresh and still)
+        except Exception: self.hit = True
         return self.hit
 
 
@@ -172,7 +168,7 @@ def off_sequence(send, touched=None, sleep=time.sleep, delay=OFF_DELAY, recheck=
     touched = touched or Touch()
     send(); sent, waited = 1, 0.0
     for at in recheck:
-        while waited < at:                     # controlla spesso: un tasto premuto dura poco
+        while waited < at:
             sleep(step); waited += step
             if touched(): return sent
         send(); sent += 1

@@ -117,23 +117,25 @@ class FakeCtl:
     def __init__(self, auto=True):
         self.booster = gb.Booster({'gaming_boost': {'auto': auto}})
         self.current, self.calls = 'eco', []
-        self.gaming_owned, self.gaming_prev, self.gaming_declined, self.game_gone, self.launch_grace = False, 'normal', False, None, 0.0
-        self.gaming_saw_game = False
+        self.gaming_owned, self.gaming_declined, self.game_gone, self.launch_grace = False, False, None, 0.0
+        self.gaming_saw_game, self.state = False, {}
+    gaming_seen = core.Control.gaming_seen
+    def save_state(self): pass
     def mode(self): return self.current
     def set_mode(self, value, manual=True, reason='', quiet=False):
-        if value == 'gaming' and self.current != 'gaming': self.gaming_prev, self.gaming_saw_game = self.current, False
+        if value == 'gaming' and self.current != 'gaming': self.gaming_seen(False)
         self.calls.append((value, reason)); self.current = value
 
 def test_auto_gaming_on_and_back(monkeypatch):
     c = FakeCtl()
     game = {'id': 'steam-1', 'name': 'Hollow Knight', 'store': 'Steam'}
     c.auto_gaming(game, False)
-    assert c.calls == [('gaming', 'Hollow Knight')] and c.gaming_owned and c.gaming_prev == 'eco'
+    assert c.calls == [('gaming', 'Hollow Knight')] and c.gaming_owned
     c.auto_gaming(None, True)                       # appena chiuso: aspetta
     assert len(c.calls) == 1
-    c.game_gone = time.monotonic() - 25             # chiuso da 25 s: torna com'era
+    c.game_gone = time.monotonic() - 25             # chiuso da 25 s: Normale, anche se prima era AI ECO
     c.auto_gaming(None, True)
-    assert c.calls[-1] == ('eco', 'gioco chiuso') and not c.gaming_owned
+    assert c.calls[-1] == ('normal', '') and not c.gaming_owned
 
 
 def test_manual_gaming_goes_back_when_the_game_closes():
@@ -144,10 +146,11 @@ def test_manual_gaming_goes_back_when_the_game_closes():
     assert c.calls == []
     c.booster.game_pids = {42}
     c.auto_gaming({'id': 'x', 'name': 'X', 'store': ''}, True)
+    assert c.state['gaming_game']                   # resta scritto: vale anche se NEXAR si riavvia a metà partita
     c.booster.game_pids = set()
     c.auto_gaming(None, True); c.game_gone = time.monotonic() - 25
     c.auto_gaming(None, True)
-    assert c.calls == [('eco', 'gioco chiuso')]
+    assert c.calls == [('normal', '')] and not c.state['gaming_game']
 
 def test_auto_gaming_respects_user(monkeypatch):
     c = FakeCtl(auto=False)

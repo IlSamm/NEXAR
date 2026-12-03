@@ -216,11 +216,14 @@ def test_monitor_off_resends_only_while_untouched():
 
 
 def test_touch_ignores_a_jittery_mouse():
-    pos = [(100, 100)]; keys = [False]
-    t = screen_remote.Touch(cursor=lambda: pos[0], keys=lambda: keys[0])
-    pos[0] = (103, 98)
+    pos = [(100, 100)]; idle = [1.0]
+    t = screen_remote.Touch(cursor=lambda: pos[0], idle=lambda: idle[0])
+    idle[0] = 1.25
+    assert not t()                                  # nessun input
+    pos[0] = (103, 98); idle[0] = 0.1
     assert not t()                                  # vibrazione: non conta
     pos[0] = (180, 100)
     assert t() and t()                              # spostato davvero: resta «toccato»
-    t = screen_remote.Touch(cursor=lambda: (0, 0), keys=lambda: keys[0]); keys[0] = True
-    assert t()                                      # tasto premuto
+    t = screen_remote.Touch(cursor=lambda: (0, 0), idle=lambda: idle[0])
+    idle[0] = 0.05
+    assert t()                                      # tocco rapido di un tasto, già rilasciato: conta

@@ -324,12 +324,13 @@ class Control:
         self.planner = planner.Planner(lambda: self.config.get('schedules') or [], self.state.setdefault('schedule_runs', {}),
                                        self.save_state, self.run_scheduled, lock=self.lock)
         self.gaming_owned = False      # Gaming acceso da NEXAR perché è partito un gioco
-        # Modalità a cui tornare quando il gioco si chiude: resta anche se NEXAR si riavvia (aggiornamento) a metà partita.
-        self.gaming_prev = self.state.get('gaming_prev') if self.state.get('gaming_prev') in ('normal', 'eco') else 'normal'
-        self.gaming_saw_game = False   # in questo Gaming si è visto un gioco aperto (anche se Gaming l'hai acceso tu)
+        # In questo Gaming si è visto un gioco aperto (anche se Gaming l'hai acceso tu). Resta se NEXAR si riavvia a metà
+        # partita: così a gioco chiuso si torna comunque a Normale.
+        self.gaming_saw_game = bool(self.state.get('gaming_game'))
         self.gaming_declined = False   # l'utente è uscito da Gaming a gioco aperto: non riattivarlo
         self.game_gone = None
-        self.launch_grace = 0.0
+        # Appena riavviato il gioco si riconosce solo quando torna in primo piano: 3 minuti di pazienza.
+        self.launch_grace = time.monotonic() + 180 if self.gaming_saw_game else 0.0
 
     def save_state(self):
         with self.lock: json_save(STATE_FILE, self.state)
@@ -532,30 +533,38 @@ class Control:
             except Exception: logging.exception('Programmi inutili')
 
     def auto_gaming(self, game, gaming):
-        """Gioco aperto: Gaming parte da solo. Gioco chiuso da 20 s: si torna alla modalità di prima, sia che Gaming
-        l'abbia acceso NEXAR sia che l'abbia acceso tu (se in quel Gaming si è visto un gioco)."""
+        """Gioco aperto: Gaming parte da solo. Gioco chiuso da 20 s: si torna a Normale, sia che Gaming l'abbia acceso
+        NEXAR sia che l'abbia acceso tu (se in quel Gaming si è visto un gioco)."""
         now = time.monotonic()
         if game:
             self.game_gone = None
-            if gaming and self.booster.game_pids: self.gaming_saw_game = True
+            if gaming and self.booster.game_pids: self.gaming_seen(True)
             if (self.booster.settings()['auto'] and self.booster.game_profile(game.get('id', ''))['auto']
                     and not gaming and not self.gaming_owned and not self.gaming_declined):
                 self.gaming_owned = True
                 self.set_mode('gaming', manual=False, reason=game['name'])
             return
         self.gaming_declined = False
+        if now < self.launch_grace: return       # gioco appena avviato da NEXAR: si sta ancora aprendo
         if not gaming:
-            self.gaming_owned, self.gaming_saw_game, self.game_gone = False, False, None
+            self.gaming_owned, self.game_gone = False, None
+            self.gaming_seen(False)
             return
-        if not (self.gaming_owned or self.gaming_saw_game) or now < self.launch_grace: return
+        if not (self.gaming_owned or self.gaming_saw_game): return
         if self.game_gone is None: self.game_gone = now
-        elif now - self.game_gone >= 20:   # gioco chiuso da 20 s: si torna a com'era prima
-            self.gaming_owned, self.gaming_saw_game, self.game_gone = False, False, None
-            self.set_mode(self.gaming_prev if self.gaming_prev in ('normal', 'eco') else 'normal', manual=False, reason='gioco chiuso')
+        elif now - self.game_gone >= 20:
+            self.gaming_owned, self.game_gone = False, None
+            self.gaming_seen(False)
+            self.set_mode('normal', manual=False)
+
+    def gaming_seen(self, seen):
+        if seen == self.gaming_saw_game: return
+        self.gaming_saw_game = seen
+        self.state['gaming_game'] = seen; self.save_state()
 
     def ai_apps(self):
-        """Gli assistenti AI che NEXAR segue (di solito Claude e Codex)."""
-        return {str(n).lower() for n in self.config.get('auto_detect', {}).get('process_names') or ['codex.exe', 'claude.exe']}
+        """Gli assistenti AI da non chiudere mai: Claude e Codex sempre, più quelli che NEXAR segue."""
+        return {'codex.exe', 'claude.exe'} | {str(n).lower() for n in self.config.get('auto_detect', {}).get('process_names') or []}
 
     def stopper_tick(self):
         """Gaming e AI ECO: chiude i programmi inutili (anche se ripartono) e in AI ECO mette lo sfondo in risparmio."""
@@ -972,11 +981,11 @@ class Control:
         game = self.booster.find(str(gid))
         if not game: raise ValueError('Gioco non trovato: aggiorna la libreria')
         notes = []
+        # Il launcher può aggiornare il gioco prima di aprirlo: 3 minuti di pazienza prima di tornare indietro.
+        self.launch_grace = time.monotonic() + 180
         if self.mode() != 'gaming':
             notes.append(self.set_mode('gaming', manual=False, reason=game['name'], quiet=True))
             self.gaming_owned = True
-        # Il launcher può aggiornare il gioco prima di aprirlo: 3 minuti di pazienza prima di tornare indietro.
-        self.launch_grace = time.monotonic() + 180
         gaming_boost.launch(game)
         msg = f"Avvio {game['name']} da {game['store']}"
         self.log_event(msg)
@@ -2209,12 +2218,9 @@ class Control:
     def set_mode(self, value, manual=True, reason='', quiet=False):
         if value not in MODES: raise ValueError('Modalità sconosciuta')
         with self.mode_lock:
-            before = self.mode()
-            if value == 'gaming' and before != 'gaming':
-                # Da qui si torna quando il gioco si chiude.
-                self.gaming_prev = before if before in ('normal', 'eco') else 'normal'
-                self.gaming_saw_game, self.game_gone = False, None
-                self.state['gaming_prev'] = self.gaming_prev; self.save_state()
+            if value == 'gaming' and self.mode() != 'gaming':
+                self.game_gone = None
+                self.gaming_seen(False)          # Gaming nuovo: nessun gioco visto finora
             with self.lock:
                 # Se powercfg fallisce non modificare luci o ventole.
                 self.apply_power(value)
